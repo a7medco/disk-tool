@@ -244,15 +244,34 @@ if (Test-Path $ToolsSrcDir) {
     if (Test-Path $llfSrc) {
         Write-Host ("    HDDLowLevelFormatTool_x64.exe at checkout: {0:N0} bytes" -f (Get-Item $llfSrc).Length)
     }
+    # TEMP DIAGNOSTIC (remove once Launcher.ps1 is confirmed landing on the media): two boot-
+    # tests in a row found Launcher.ps1 missing from the ISO's Tools folder while every other
+    # file in the same source folder (all 14 .exe tools, x64\, x86\) made it - first theory was
+    # Windows Defender on the runner, a Defender exclusion step didn't fix it either. Pinpoint
+    # exactly where it's lost: at checkout, or between the copy and the ISO.
+    $launcherSrc = Join-Path $ToolsSrcDir "Launcher.ps1"
+    Write-Host ("    [DIAG] Launcher.ps1 at checkout: " + $(if (Test-Path $launcherSrc) { "{0:N0} bytes" -f (Get-Item $launcherSrc).Length } else { "MISSING" }))
     $MediaTools = Join-Path $WorkDir "media\Tools"
     New-Item -ItemType Directory -Force $MediaTools | Out-Null
     Copy-Item (Join-Path $ToolsSrcDir "*") $MediaTools -Recurse -Force
     Write-Host ("    {0:N0} MB of tools added" -f ((Get-ChildItem $MediaTools -Recurse -File | Measure-Object Length -Sum).Sum / 1MB))
+    $launcherMedia = Join-Path $MediaTools "Launcher.ps1"
+    $launcherOnMediaNow = Test-Path $launcherMedia
+    Write-Host ("    [DIAG] Launcher.ps1 on media right after Copy-Item: " + $(if ($launcherOnMediaNow) { "{0:N0} bytes" -f (Get-Item $launcherMedia).Length } else { "MISSING" }))
     $llfMedia = Join-Path $MediaTools "x64\HDDLowLevelFormatTool_x64.exe"
     if (-not (Test-Path $llfMedia) -or (Get-Item $llfMedia).Length -lt 50MB) {
         $actual = if (Test-Path $llfMedia) { "{0:N0} bytes" -f (Get-Item $llfMedia).Length } else { "missing" }
         throw "HDDLowLevelFormatTool_x64.exe on the media is wrong ($actual) - expected ~116MB (real exe via git-lfs). The checkout likely didn't fetch real LFS content this time (lfs: true can be flaky) - rerun the job."
     }
+    if (-not (Test-Path (Join-Path $ToolsSrcDir "Launcher.ps1"))) {
+        throw "[DIAG] Launcher.ps1 is already gone from `$ToolsSrcDir ($ToolsSrcDir) right after checkout - lost before the copy even runs."
+    }
+    if (-not $launcherOnMediaNow) {
+        throw "[DIAG] Launcher.ps1 was present at checkout but is missing from `$MediaTools immediately after Copy-Item - lost during/by the copy itself, not later."
+    }
+    # Force a failure so the ci-debug step publishes this log even though nothing else failed -
+    # both checks above passed, meaning it's lost AFTER this point (ISO packaging/AV), not here.
+    throw "[DIAG] Launcher.ps1 confirmed present at checkout and on the media right after copy - forcing a failure here on purpose so this log gets published. Loss happens after this point (MakeWinPEMedia/oscdimg or AV on the runner acting between here and ISO creation)."
 } else {
     Write-Host "    (no bin\tools folder found - skipping portable tools)"
 }
