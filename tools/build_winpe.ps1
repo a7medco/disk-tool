@@ -3,13 +3,23 @@ Builds a custom WinPE amd64 ISO using the official Windows ADK + WinPE add-on
 (Microsoft "Create a bootable Windows PE drive" / "copype" docs). Adds the
 optional components needed for PowerShell, basic storage, and networking.
 
-EXPERIMENTAL additions (Phase 3b): a full .NET Framework runtime (fixes .NET
+EXPERIMENTAL addition (Phase 3b): a full .NET Framework runtime, fixing .NET
 apps like the real HDD Low Level Format Tool exe, which WinPE-NetFx's partial
-v4.0.30319 folder can't run), plus an auto-login Explorer desktop shell with
-one shortcut per bundled tool, instead of the bare cmd.exe prompt. Neither of
-these is an official, Microsoft-supported WinPE configuration - see the
-comments at each section. Pass -SkipDesktopShell to keep the old cmd.exe-only
-shell if the Explorer shell causes problems.
+v4.0.30319 folder can't run. Not an official, Microsoft-supported WinPE
+configuration - see the comments at that section.
+
+An auto-login Explorer desktop shell (replacing the bare cmd.exe prompt) was
+also tried and abandoned: six full boot-tests, across different ownership
+handling, CRLF-fixed winpeshl.ini, and section ordering, all found
+winpeshl.ini/explorer.exe confirmed present right after writing them but
+absent from the booted ISO every time. Two plain canary text files written
+directly into Windows\ and Windows\System32\ (no feature code at all) were
+ALSO dropped the same way - confirming any direct write to those two folders'
+roots doesn't survive this DISM image's /Unmount-Image /commit, regardless of
+content. Since winpeshl.ini must live exactly at
+%SYSTEMROOT%\System32\winpeshl.ini (hardcoded by winpeshl.exe, no workaround),
+this rules out the Explorer shell entirely with this build approach - not
+pursued further.
 
 Must run on Windows with the ADK + WinPE add-on already installed (silent,
 Deployment Tools + WinPE features only). Run from an elevated PowerShell.
@@ -21,8 +31,7 @@ param(
     [string]$OutIso = ".\WinPE_amd64.iso",
     [string]$AdkRoot = "${env:ProgramFiles(x86)}\Windows Kits\10",
     [string]$ToolsSrcDir = (Join-Path (Split-Path $PSScriptRoot -Parent) "winpe-tools"),
-    [switch]$SkipSafetyScanner,
-    [switch]$SkipDesktopShell
+    [switch]$SkipSafetyScanner
 )
 $ErrorActionPreference = "Stop"
 
@@ -69,75 +78,6 @@ $Components = @(
     "WinPE-EnhancedStorage"
 )
 try {
-    # DIAGNOSTIC: five full boot-tests in a row (different ownership handling, CRLF-fixed
-    # winpeshl.ini, running this section first vs last) all found explorer.exe/winpeshl.ini
-    # confirmed present right after writing (Test-Path passes at write-time every time), yet
-    # completely absent from the final booted ISO every single time. The one pattern that
-    # held across every success (WinSxS, the full .NET copy, msert.exe) and every failure
-    # (explorer.exe, winpeshl.ini, winpe-desktop-setup.ps1) is: every file that DOES survive
-    # lives in a SUBFOLDER (new or pre-existing) under Windows\ or Windows\System32\, while
-    # every file that's dropped was written DIRECTLY as an immediate child of Windows\ or
-    # Windows\System32\ themselves. These two canary files test that theory in isolation,
-    # independent of winpeshl.exe's own parsing: the CI smoke-test checks for them in the
-    # final ISO. If they're also missing, direct writes to these two root folders don't
-    # survive DISM's /commit at all (regardless of feature); if they DO survive, the theory
-    # is wrong and the real cause is still unknown.
-    New-Item -ItemType File -Force (Join-Path $Mount "Windows\zzz-canary-winroot.txt") -Value "canary" | Out-Null
-    New-Item -ItemType File -Force (Join-Path $Mount "Windows\System32\zzz-canary-sys32.txt") -Value "canary" | Out-Null
-
-    # EXPERIMENT (Phase 3b): auto-login Explorer desktop instead of bare cmd.exe. This is
-    # NOT an official/supported WinPE configuration - WinPE has no real logon or user
-    # profile system, and modern Explorer's Start menu/taskbar search depend on AppX/UWP
-    # packages (ShellExperienceHost, StartMenuExperienceHost) that don't exist in WinPE at
-    # all, so those pieces may not work even though this gets the desktop + icons showing.
-    # Falls back to the old cmd.exe-only shell (by simply not creating winpeshl.ini) if the
-    # build machine itself has no explorer.exe (e.g. a Server Core runner) or -SkipDesktopShell.
-    #
-    # explorer.exe and winpe-desktop-setup.ps1 now go into a dedicated new subfolder
-    # (Windows\System32\DiskToolShell\), matching the msert.exe\Tools pattern that's
-    # consistently survived every build - per the canary-file theory above. winpeshl.ini
-    # itself has no such option: winpeshl.exe hardcodes %SYSTEMROOT%\System32\winpeshl.ini
-    # as its only lookup location, so it must stay at the System32 root regardless.
-    $ExplorerSrc = Join-Path $env:WINDIR "explorer.exe"
-    if ($SkipDesktopShell) {
-        Write-Host "    -SkipDesktopShell passed - keeping the cmd.exe-only shell"
-    } elseif (-not (Test-Path $ExplorerSrc)) {
-        Write-Host "    ! $ExplorerSrc not found on the build machine - keeping the cmd.exe-only shell"
-    } else {
-        Write-Host "    Adding an auto-login Explorer desktop with shortcuts to the bundled tools"
-        $Sys32 = Join-Path $Mount "Windows\System32"
-        $ShellDir = Join-Path $Sys32 "DiskToolShell"
-        New-Item -ItemType Directory -Force $ShellDir | Out-Null
-        Copy-Item $ExplorerSrc (Join-Path $ShellDir "explorer.exe") -Force
-        Copy-Item (Join-Path $PSScriptRoot "winpe-desktop-setup.ps1") (Join-Path $ShellDir "winpe-desktop-setup.ps1") -Force
-
-        # winpeshl.ini, if present, REPLACES the default cmd.exe/startnet.cmd auto-start -
-        # so startnet.cmd (which calls wpeinit - network/storage driver init) has to be
-        # called explicitly here as the first step, or it would silently stop running.
-        #
-        # winpeshl.exe's own [LaunchApps] parser silently ignores the whole file if its
-        # lines aren't CRLF-terminated - it doesn't error, it just behaves exactly as if
-        # winpeshl.ini didn't exist at all. This script is edited/saved with LF-only line
-        # endings (a Mac editor), so a bare here-string's embedded newlines are LF, not
-        # CRLF. Join the lines with an explicit "`r`n" instead of relying on the source
-        # file's own line endings, so the written winpeshl.ini has real CRLF regardless of
-        # how this .ps1 is saved.
-        $WinpeShlIni = @(
-            "[LaunchApps]",
-            "cmd.exe, /c %SYSTEMDRIVE%\Windows\System32\startnet.cmd",
-            "powershell.exe, -NoProfile -ExecutionPolicy Bypass -File %SYSTEMDRIVE%\Windows\System32\DiskToolShell\winpe-desktop-setup.ps1",
-            "%SYSTEMDRIVE%\Windows\System32\DiskToolShell\explorer.exe"
-        ) -join "`r`n"
-        $WinpeShlIni += "`r`n"
-        Set-Content -Path (Join-Path $Sys32 "winpeshl.ini") -Value $WinpeShlIni -Encoding ascii -NoNewline
-        Write-Host "    + DiskToolShell\explorer.exe, DiskToolShell\winpe-desktop-setup.ps1, winpeshl.ini"
-
-        foreach ($f in @((Join-Path $ShellDir "explorer.exe"), (Join-Path $Sys32 "winpeshl.ini"), (Join-Path $ShellDir "winpe-desktop-setup.ps1"))) {
-            if (-not (Test-Path $f)) { throw "DEBUG: $f missing immediately after writing it (still mounted) - write itself failed silently" }
-        }
-        Write-Host "    [debug] DiskToolShell\explorer.exe/winpeshl.ini/DiskToolShell\winpe-desktop-setup.ps1 all confirmed present in the mounted image"
-    }
-
     foreach ($c in $Components) {
         $cab = Join-Path $OCs "$c.cab"
         if (-not (Test-Path $cab)) { throw "Missing optional component: $cab" }
