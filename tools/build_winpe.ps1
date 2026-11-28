@@ -112,12 +112,29 @@ try {
         }
     }
 
-    Write-Host "3/4  Making the network stack start automatically (wpeinit)"
+    Write-Host "3/4  Writing startnet.cmd (wpeinit, then the Tools GUI launcher, then a cmd.exe fallback)"
+    # Launches winpe-tools\Launcher.ps1 straight from startnet.cmd instead of a custom
+    # winpeshl.ini - the Explorer-shell experiment proved any *new* file written directly
+    # into Windows\ or Windows\System32\ root doesn't survive this image's
+    # /Unmount-Image /commit (see the header comment above), but startnet.cmd already
+    # exists there and copype itself writes it, so overwriting its *content* is a normal
+    # file write, not a new root-level file - it survives commit like the rest of copype's
+    # own files do.
     $StartNet = Join-Path $Mount "Windows\System32\startnet.cmd"
-    $content = Get-Content $StartNet -Raw
-    if ($content -notmatch "wpeinit") {
-        Add-Content $StartNet "`r`nwpeinit`r`n"
-    }
+    $StartNetLines = @(
+        "wpeinit",
+        "",
+        "for %%D in (C D E F G H I J K L M N O P Q R S T U V W Y Z) do if exist %%D:\Tools\Launcher.ps1 set MEDIA_DRIVE=%%D& goto :runtool",
+        "goto :fallback",
+        "",
+        ":runtool",
+        "powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"%MEDIA_DRIVE%:\Tools\Launcher.ps1`"",
+        "",
+        ":fallback",
+        "cmd.exe"
+    )
+    $StartNetContent = ($StartNetLines -join "`r`n") + "`r`n"
+    [System.IO.File]::WriteAllText($StartNet, $StartNetContent, [System.Text.Encoding]::ASCII)
 
     # Fix: themed GUI apps (TeraCopy, CrystalDiskInfo, HWiNFO, ...) fail in bare WinPE with
     # "the application has failed to start because its side-by-side configuration is
