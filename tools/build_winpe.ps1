@@ -244,35 +244,15 @@ if (Test-Path $ToolsSrcDir) {
     if (Test-Path $llfSrc) {
         Write-Host ("    HDDLowLevelFormatTool_x64.exe at checkout: {0:N0} bytes" -f (Get-Item $llfSrc).Length)
     }
-    # TEMP DIAGNOSTIC (remove once Launcher.ps1 is confirmed landing on the media): two boot-
-    # tests in a row found Launcher.ps1 missing from the ISO's Tools folder while every other
-    # file in the same source folder (all 14 .exe tools, x64\, x86\) made it - first theory was
-    # Windows Defender on the runner, a Defender exclusion step didn't fix it either. Pinpoint
-    # exactly where it's lost: at checkout, or between the copy and the ISO.
-    $launcherSrc = Join-Path $ToolsSrcDir "Launcher.ps1"
-    Write-Host ("    [DIAG] Launcher.ps1 at checkout: " + $(if (Test-Path $launcherSrc) { "{0:N0} bytes" -f (Get-Item $launcherSrc).Length } else { "MISSING" }))
     $MediaTools = Join-Path $WorkDir "media\Tools"
     New-Item -ItemType Directory -Force $MediaTools | Out-Null
     Copy-Item (Join-Path $ToolsSrcDir "*") $MediaTools -Recurse -Force
     Write-Host ("    {0:N0} MB of tools added" -f ((Get-ChildItem $MediaTools -Recurse -File | Measure-Object Length -Sum).Sum / 1MB))
-    $launcherMedia = Join-Path $MediaTools "Launcher.ps1"
-    $launcherOnMediaNow = Test-Path $launcherMedia
-    Write-Host ("    [DIAG] Launcher.ps1 on media right after Copy-Item: " + $(if ($launcherOnMediaNow) { "{0:N0} bytes" -f (Get-Item $launcherMedia).Length } else { "MISSING" }))
     $llfMedia = Join-Path $MediaTools "x64\HDDLowLevelFormatTool_x64.exe"
     if (-not (Test-Path $llfMedia) -or (Get-Item $llfMedia).Length -lt 50MB) {
         $actual = if (Test-Path $llfMedia) { "{0:N0} bytes" -f (Get-Item $llfMedia).Length } else { "missing" }
         throw "HDDLowLevelFormatTool_x64.exe on the media is wrong ($actual) - expected ~116MB (real exe via git-lfs). The checkout likely didn't fetch real LFS content this time (lfs: true can be flaky) - rerun the job."
     }
-    if (-not (Test-Path (Join-Path $ToolsSrcDir "Launcher.ps1"))) {
-        throw "[DIAG] Launcher.ps1 is already gone from `$ToolsSrcDir ($ToolsSrcDir) right after checkout - lost before the copy even runs."
-    }
-    if (-not $launcherOnMediaNow) {
-        throw "[DIAG] Launcher.ps1 was present at checkout but is missing from `$MediaTools immediately after Copy-Item - lost during/by the copy itself, not later."
-    }
-    # Wait a bit (an async Defender on-access scan could act after our immediate check above),
-    # then check again, so this is a separate checkpoint from the one right after Copy-Item.
-    Start-Sleep -Seconds 15
-    Write-Host ("    [DIAG] Launcher.ps1 on media after a 15s wait: " + $(if (Test-Path $launcherMedia) { "{0:N0} bytes" -f (Get-Item $launcherMedia).Length } else { "MISSING" }))
 } else {
     Write-Host "    (no bin\tools folder found - skipping portable tools)"
 }
@@ -283,8 +263,6 @@ Write-Host "4/4  Building the ISO"
 # to an absolute one first - a relative $OutIso would otherwise land somewhere else.
 $MakeWinPEMedia = Join-Path $AdkRoot "Assessment and Deployment Kit\Windows Preinstallation Environment\MakeWinPEMedia.cmd"
 if (-not (Test-Path $MakeWinPEMedia)) { throw "MakeWinPEMedia.cmd not found" }
-$launcherOnDiskNow = Join-Path $WorkDir "media\Tools\Launcher.ps1"
-Write-Host ("    [DIAG] Launcher.ps1 on media right before MakeWinPEMedia/oscdimg runs: " + $(if (Test-Path $launcherOnDiskNow) { "{0:N0} bytes" -f (Get-Item $launcherOnDiskNow).Length } else { "MISSING" }))
 $OutIsoAbs = if ([System.IO.Path]::IsPathRooted($OutIso)) { $OutIso } else { Join-Path (Get-Location) $OutIso }
 & cmd /c """$DandISetEnv"" && ""$MakeWinPEMedia"" /ISO ""$WorkDir"" ""$OutIsoAbs"""
 if ($LASTEXITCODE -ne 0) { throw "MakeWinPEMedia failed ($LASTEXITCODE)" }
@@ -294,16 +272,3 @@ $OutIso = $OutIsoAbs
 $size = (Get-Item $OutIso).Length
 Write-Host ("[OK] {0} ({1:N0} MB)" -f $OutIso, ($size / 1MB))
 if ($size -lt 200MB) { throw "ISO looks too small ($([math]::Round($size/1MB)) MB) - something is missing" }
-
-# TEMP DIAGNOSTIC (remove with the other [DIAG] lines): mount the finished ISO itself and
-# check whether Launcher.ps1 made it in, the final and most definitive checkpoint.
-Write-Host "    [DIAG] Mounting the finished ISO to check for Launcher.ps1"
-$diskImage = Mount-DiskImage -ImagePath $OutIsoAbs -PassThru
-$isoDriveLetter = ($diskImage | Get-Volume).DriveLetter
-$launcherOnIso = "${isoDriveLetter}:\Tools\Launcher.ps1"
-$launcherOnIsoPresent = Test-Path $launcherOnIso
-Write-Host ("    [DIAG] Launcher.ps1 on the finished, mounted ISO: " + $(if ($launcherOnIsoPresent) { "{0:N0} bytes" -f (Get-Item $launcherOnIso).Length } else { "MISSING" }))
-Write-Host ("    [DIAG] Full Tools folder listing on the finished ISO:")
-Get-ChildItem "${isoDriveLetter}:\Tools" -Force | ForEach-Object { Write-Host "      $($_.Name)" }
-Dismount-DiskImage -ImagePath $OutIsoAbs | Out-Null
-throw "[DIAG] Forcing a failure on purpose so this log (with all four Launcher.ps1 checkpoints) gets published."
