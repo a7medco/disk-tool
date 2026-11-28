@@ -182,7 +182,11 @@ jobs:
       - uses: actions/checkout@v6
         with:
           lfs: true
-
+      - name: Exclude the checkout and build folders from Windows Defender
+        shell: pwsh
+        run: |
+          Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE -ErrorAction SilentlyContinue
+          Add-MpPreference -ExclusionPath $env:RUNNER_TEMP -ErrorAction SilentlyContinue
       - name: Cache the ADK + WinPE add-on installers
         uses: actions/cache@v4
         id: adk-cache
